@@ -13,6 +13,8 @@ new core file over ``nodes.py`` and re-apply the marked edits (node id, class na
 log tag, plus the ramp/preset block near the top)."""
 from __future__ import annotations
 
+import importlib.metadata
+import inspect
 import logging
 import re
 import weakref
@@ -39,6 +41,34 @@ VSA_PLAN_CACHE = 4
 AUDIO_LATENTS_PER_SECOND = 40.0   # MiniMax-H3 audio VAE: one latent frame per 1/40 s
 VIDEO_FRAMES_PER_SECOND = 24.0    # H3 video timeline (FRAME_RESCALE = 40 / 24)
 FRAMES_PER_LATENT = 4             # after the first latent token: 1 + 4 * (latent_t - 1) pixel frames
+
+
+def spark_kitchen_gap() -> str | None:
+    """Why this comfy-kitchen cannot run spark-attn, or None when it can.
+
+    Spark-Attn is the only mode that needs key grouping, which is not in a released
+    wheel yet. Handing comfy-kitchen a keyword it does not have raises a bare
+    TypeError from inside the sampler, so name the build up front instead. sol-attn,
+    sla and vsa do not go through here and work on any release."""
+    fn = getattr(ck, "sol_attn", None)
+    try:
+        if fn is not None and "key_order_from" in inspect.signature(fn).parameters:
+            return None
+    except (TypeError, ValueError):   # pragma: no cover - an opaque wrapper
+        return None
+    try:
+        version = importlib.metadata.version("comfy-kitchen")
+    except importlib.metadata.PackageNotFoundError:   # pragma: no cover - vendored install
+        version = "an unknown version"
+    return (
+        "spark-attn needs a comfy-kitchen with key grouping ('key_order_from'), which no "
+        f"released wheel has yet - it is in Comfy-Org/comfy-kitchen#367. This install has "
+        f"comfy-kitchen {version} without it: rebuild from that branch (see the README), or "
+        "select sol-attn, sla or vsa instead."
+    )
+
+
+SPARK_KITCHEN_GAP = spark_kitchen_gap()
 
 # spark-attn keep-percent tiers as (percent at short_clip_seconds, percent at long_clip_seconds).
 # "balanced" is the curve Spark's authors measured (equal dB at 5s/20% and 14.4s/10%);
@@ -589,6 +619,8 @@ class SparkAttnPatch(io.ComfyNode):
     def execute(cls, model, selection, start_percent, end_percent, dense_blocks="", min_tokens=12288,
                 extra_tokens=0, sink_conditioning="exact_kv_and_rows", verbose=False) -> io.NodeOutput:
         mode = selection["selection"]
+        if mode == "spark-attn" and SPARK_KITCHEN_GAP is not None:
+            raise RuntimeError(SPARK_KITCHEN_GAP)
         preset = selection.get("preset", "custom") if mode == "spark-attn" else "custom"
         keep_percent = selection["keep_percent"]
         keep_percent_short = selection.get("keep_percent_short", keep_percent)
